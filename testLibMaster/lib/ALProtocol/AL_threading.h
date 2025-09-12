@@ -37,6 +37,7 @@ private:
     #endif
     
     HardwareSerial* SerialEV3;  ///< Puntatore alla seriale per comunicazione EV3
+    HardwareSerial* Serial0;   ///< Puntatore alla seriale UART0
     String deviceRole;          ///< Ruolo del dispositivo: "master", "slave", "extender"
     String connectedESP;        ///< Nome dell'ESP32 connesso via Bluetooth
     int rxPin, txPin;          ///< Pin RX e TX per comunicazione seriale
@@ -161,18 +162,16 @@ public:
     /**
      * @brief Invia messaggio a ESP via Bluetooth senza attendere conferma
      * 
-     * @param ID ID del dispositivo ESP destinatario
      * @param istruzione Comando da inviare
      */
-    void invioESPBT(int ID, String istruzione);
+    void invioESPBT(String istruzione);
 
     /**
      * @brief Invia messaggio a ESP via UART0
      * 
-     * @param ID ID del dispositivo ESP destinatario
      * @param istruzione Comando da inviare
      */
-    void invioESPUART0(int ID, String istruzione);
+    void invioESPUART0(String istruzione);
 
     /**
      * @brief Riceve messaggi da ESP via Bluetooth
@@ -254,6 +253,10 @@ public:
      * @return true se un messaggio è stato processato
      */
     bool processMessages();
+
+    void invioMasterToExtender(int extenderID, String istruzione);
+
+    bool reconnectBluetooth();
 };
 
 #endif // AL_THREADING_COMPLETE_H

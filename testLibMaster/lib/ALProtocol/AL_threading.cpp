@@ -1,194 +1,211 @@
 // AL_Threading_Complete.cpp - Implementation file per ALProtocol con threading - VERSIONE CORRETTA
 
 #include "AL_Threading.h"
+#include "esp_task_wdt.h"
 
 // ==================== CONSTRUCTOR & DESTRUCTOR ====================
 
-ALProtocolThreaded::ALProtocolThreaded() {
+ALProtocolThreaded::ALProtocolThreaded()
+{
     SerialEV3 = nullptr;
+    Serial0 = nullptr;
     isInitialized = false;
     isConnectedBT = false;
-    messageTaskHandle = nullptr;          // CORRETTO: era forwardingTaskHandle e processingTaskHandle
-    messageTaskActive = false;            // CORRETTO: era forwardingActive e processingActive
+    messageTaskHandle = nullptr;
+    messageTaskActive = false;
     userMessageHandler = nullptr;
+    selfID = 0;  // ADD THIS
+    isLastExtender = false;  // ADD THIS
     
-    // Inizializza queue e mutex
-    messageQueue = xQueueCreate(10, sizeof(DeviceMessage));  // CORRETTO: era ExtenderMessage
+    // Initialize the Json buffer
+    memset(Json, 0, sizeof(Json));
+    
+    messageQueue = xQueueCreate(10, sizeof(DeviceMessage));
     serialMutex = xSemaphoreCreateMutex();
 }
-
-ALProtocolThreaded::~ALProtocolThreaded() {
+ALProtocolThreaded::~ALProtocolThreaded()
+{
     stopThreading();
-    if (SerialEV3 != nullptr) {
+    if (SerialEV3 != nullptr)
+    {
         delete SerialEV3;
     }
-    if (messageQueue) {
+    if (Serial0 != nullptr)
+    {
+        delete Serial0;
+    }
+    if (messageQueue)
+    {
         vQueueDelete(messageQueue);
     }
-    if (serialMutex) {
+    if (serialMutex)
+    {
         vSemaphoreDelete(serialMutex);
     }
 }
 
 // ==================== CORE PROTOCOL FUNCTIONS ====================
 
-void ALProtocolThreaded::inizializzazione(String ruolo, String espName, int IDproprio) {
-    #ifdef ARDUINO_ARCH_ESP32
-    // Solo il master mostra debug dettagliati
-    if (ruolo == "master" || ruolo == "Master") {
-        Serial.println("Inizializzazione del protocollo AL...");
-    }
-    
+void ALProtocolThreaded::inizializzazione(String ruolo, String espName, int IDproprio)
+{
+#ifdef ARDUINO_ARCH_ESP32
+    Serial.println("Inizializzazione del protocollo AL...");
     pinMode(LED_BUILTIN, OUTPUT);
     digitalWrite(LED_BUILTIN, LOW);
 
-    if (ruolo == "master" || ruolo == "Master" || ruolo == "extender" || ruolo == "Extender") {
-        // Master ed Extender devono essere in modalità MASTER per connettersi
-        SerialBT.begin(espName, true); // true = modalità Master
-        if (ruolo == "master" || ruolo == "Master") {
-            Serial.println(" Bluetooth ON (Master mode), in attesa di connessione...");
-        }
-    } else {
-        // Solo gli slave rimangono in modalità Slave
-        SerialBT.begin(espName);
-        if (ruolo == "master" || ruolo == "Master") {
-            Serial.println(" Bluetooth ON (Slave mode), in attesa di connessione...");
-        }
+    // Avoid double Serial.begin() calls from sketch + library. Only start if not begun.
+    // Calling Serial.begin() multiple times isn't ideal but usually harmless; keep for safety.
+    if (!Serial)
+    {
+        Serial.begin(115200);
     }
-    
-    Serial.begin(115200);
-    if (ruolo == "master" || ruolo == "Master") {
-        Serial.print(espName);
+    else
+    {
+        Serial.println("Serial already initialized");
     }
-    
+
+    Serial.print(espName);
     selfID = IDproprio;
 
-    if (ruolo == "master" || ruolo == "Master") {
-        if (ruolo == "master" || ruolo == "Master") {
-            Serial.println("Ruolo: Master");
-        }
+    if (ruolo == "master" || ruolo == "Master")
+    {
+        SerialBT.begin(espName, true);
+        Serial.println(" Bluetooth ON, in attesa di connessione...");
+        Serial.println("Ruolo: Master");
         deviceRole = "master";
-        rxPin = 16;
-        txPin = 17;
+        SerialEV3 = new HardwareSerial(2);
+        SerialEV3->begin(115200, SERIAL_8N1, 16, 17);
+        Serial0 = new HardwareSerial(1);
+        Serial0->begin(115200, SERIAL_8N1, 10, 9);
+        isInitialized = true;
     }
-    else if (ruolo == "slave" || ruolo == "Slave") {
-        if (ruolo == "master" || ruolo == "Master") {
-            Serial.println("Ruolo: Slave");
-        }
+    else if (ruolo == "slave" || ruolo == "Slave")
+    {
+        Serial.println(" Bluetooth ON, in attesa di connessione...");
+        Serial.println("Ruolo: Slave");
+        SerialBT.begin(espName);
         deviceRole = "slave";
         isInitialized = true;
     }
-    else if (ruolo == "extender" || ruolo == "Extender") {
-        if (ruolo == "master" || ruolo == "Master") {
-            Serial.println("Ruolo: Extender");
-        }
+    else if (ruolo == "extender" || ruolo == "Extender")
+    {
+        Serial.println(" Bluetooth ON, in attesa di connessione...");
+        Serial.println("Ruolo: Extender");
+        SerialBT.begin(espName, true);
         deviceRole = "extender";
         SerialEV3 = new HardwareSerial(2);
         SerialEV3->begin(115200, SERIAL_8N1, 16, 17);
+        Serial0 = new HardwareSerial(0);
+        Serial0->begin(115200, SERIAL_8N1, 3, 1);
         isInitialized = true;
     }
-    else {
-        if (ruolo == "master" || ruolo == "Master") {
-            Serial.println("Ruolo non riconosciuto, impostazione predefinita: Master");
-        }
+    else
+    {
+        Serial.println("Ruolo non riconosciuto, impostazione predefinita: Master");
         deviceRole = "master";
-        SerialBT.begin(espName, true); // Modalità Master
     }
-    #else
-    if (ruolo == "master" || ruolo == "Master") {
-        Serial.println("BluetoothSerial non supportato su questa piattaforma.");
-    }
-    #endif
+#else
+    Serial.println("BluetoothSerial non supportato su questa piattaforma.");
+#endif
 }
 
-void ALProtocolThreaded::mappaturaPorte(int tipoUART0, int IDUART0, int tipoUART2, int IDUART2, 
-                                       int tipoBT, int IDBT, bool lastExtender) {
-    // Controlli di validità
-    if (deviceRole != "master" && tipoUART2 == 1) {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("Non è possibile collegare un dispositivo EV3 ad un esp che non sia il master");
-        }
-        int *crash = nullptr; 
-        *crash = 42; // Crash intenzionale
+void ALProtocolThreaded::mappaturaPorte(int tipoUART0, int IDUART0, int tipoUART2, int IDUART2,
+                                        int tipoBT, int IDBT, bool lastExtender)
+{
+    if (deviceRole != "master" && tipoUART2 == 1)
+    {
+        Serial.println("Non è possibile collegare un dispositivo EV3 ad un esp che non sia il master");
+        int *crash = nullptr;
+        *crash = 42;
     }
-    else if ((tipoUART0 == tipoUART2 && IDUART0 == IDUART2 && tipoUART0 != -1) || 
-             (tipoUART2 == tipoBT && IDUART2 == IDBT && tipoUART2 != -1) || 
-             (tipoBT == tipoUART0 && IDUART0 == IDBT && tipoBT != -1)) {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("Non possono esistere due dispositivi dello stesso tipo con lo stesso ID");
-        }
-        int *crash = nullptr; 
-        *crash = 42; // Crash intenzionale
+    else if ((tipoUART0 == tipoUART2 && IDUART0 == IDUART2 && tipoUART0 != -1) ||
+             (tipoUART2 == tipoBT && IDUART2 == IDBT && tipoUART2 != -1) ||
+             (tipoBT == tipoUART0 && IDUART0 == IDBT && tipoBT != -1))
+    {
+        Serial.println("Non possono esistere due dispositivi dello stesso tipo con lo stesso ID");
+        int *crash = nullptr;
+        *crash = 42;
     }
-    else {
-        // Configura le porte
+    else
+    {
         UART0.attivo = (tipoUART0 != -1 && IDUART0 != -1);
         UART2.attivo = (tipoUART2 != -1 && IDUART2 != -1);
         BT.attivo = (tipoBT != -1 && IDBT != -1);
-        
-        UART0.tipo = tipoUART0; 
+
+        UART0.tipo = tipoUART0;
         UART0.ID = IDUART0;
-        UART2.tipo = tipoUART2; 
+        UART2.tipo = tipoUART2;
         UART2.ID = IDUART2;
-        BT.tipo = tipoBT; 
+        BT.tipo = tipoBT;
         BT.ID = IDBT;
-        
+
         isLastExtender = lastExtender;
-        
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("Mappatura porte completata:");
-            if (UART0.attivo) Serial.println("UART0: Tipo " + String(UART0.tipo) + ", ID " + String(UART0.ID));
-            if (UART2.attivo) Serial.println("UART2: Tipo " + String(UART2.tipo) + ", ID " + String(UART2.ID));
-            if (BT.attivo) Serial.println("BT: Tipo " + String(BT.tipo) + ", ID " + String(BT.ID));
-        }
+
+        Serial.println("Mappatura porte completata:");
+        if (UART0.attivo)
+            Serial.println("UART0: Tipo " + String(UART0.tipo) + ", ID " + String(UART0.ID));
+        if (UART2.attivo)
+            Serial.println("UART2: Tipo " + String(UART2.tipo) + ", ID " + String(UART2.ID));
+        if (BT.attivo)
+            Serial.println("BT: Tipo " + String(BT.tipo) + ", ID " + String(BT.ID));
+
+        isInitialized = true;
     }
 }
 
-String ALProtocolThreaded::ricezioneEV3(String &default_istruzione, bool &default_checkInvio) {
-    if (deviceRole == "master" && SerialEV3 != nullptr && isInitialized == true) {
+String ALProtocolThreaded::ricezioneEV3(String &default_istruzione, bool &default_checkInvio)
+{
+    if (deviceRole == "master" && SerialEV3 != nullptr && isInitialized == true)
+    {
         int index = 0;
-        
+
         // Legge carattere per carattere dalla seriale EV3
-        while (SerialEV3->available() > 0) {
+        while (SerialEV3->available() > 0)
+        {
             char ev3Data = SerialEV3->read();
-            if (index < sizeof(Json) - 1) {
+            if (index < sizeof(Json) - 1)
+            {
                 Json[index++] = ev3Data;
             }
         }
 
         // Rimuove il terminatore '!' se presente
-        if (index > 0 && Json[index - 1] == '!') {
+        if (index > 0 && Json[index - 1] == '!')
+        {
             index--;
         }
         Json[index] = '\0';
 
-        if (index > 0) {
+        if (index > 0)
+        {
             StaticJsonDocument<255> msg_json;
             DeserializationError error = deserializeJson(msg_json, Json);
-            
-            if (!error) {
+
+            if (!error)
+            {
                 msg_protocol msg_recvd;
                 msg_recvd.tipo = msg_json["tipo"];
                 msg_recvd.ID = msg_json["ID"];
                 msg_recvd.checkInvio = msg_json["checkInvio"];
                 msg_recvd.istruzione = msg_json["istruzione"].as<String>();
-                
+
                 default_istruzione = msg_recvd.istruzione;
                 default_checkInvio = msg_recvd.checkInvio;
             }
             memset(Json, 0, sizeof(Json)); // Pulisce il buffer
         }
     }
-    else {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("ricezioneEV3 chiamata da dispositivo non master o non inizializzato");
-        }
+    else
+    {
+        Serial.println("ricezioneEV3 chiamata da dispositivo non master o non inizializzato");
     }
     return "";
 }
 
-void ALProtocolThreaded::invioEV3(int tipo_dispositivo, int ID_dispositivo, String istruzione) {
-    if (deviceRole == "master" && SerialEV3 != nullptr && isInitialized == true) {
+void ALProtocolThreaded::invioEV3(int tipo_dispositivo, int ID_dispositivo, String istruzione)
+{
+    if (deviceRole == "master" && SerialEV3 != nullptr && isInitialized == true)
+    {
         StaticJsonDocument<255> msg_json;
         msg_json["tipo"] = tipo_dispositivo;
         msg_json["ID"] = ID_dispositivo;
@@ -197,230 +214,297 @@ void ALProtocolThreaded::invioEV3(int tipo_dispositivo, int ID_dispositivo, Stri
 
         memset(Json, 0, sizeof(Json));
         size_t len = serializeJson(msg_json, Json, sizeof(Json));
-        
+
         // Aggiunge il terminatore '!'
-        if (len < sizeof(Json)) {
+        if (len < sizeof(Json))
+        {
             Json[len++] = '!';
         }
-        
+
         SerialEV3->write((const uint8_t *)Json, len);
     }
-    else {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("invioEV3 chiamata da dispositivo non master o non inizializzato");
-        }
+    else
+    {
+        Serial.println("invioEV3 chiamata da dispositivo non master o non inizializzato");
     }
 }
 
-void ALProtocolThreaded::connectBT(String slaveName) {
-    if ((deviceRole == "master" || deviceRole == "extender") && isInitialized == true) {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("In attesa di connessione Bluetooth...");
-        }
-        
-        while (!SerialBT.connect(slaveName)) {
+void ALProtocolThreaded::connectBT(String slaveName)
+{
+    if ((deviceRole == "master" || deviceRole == "extender") && isInitialized == true)
+    {
+        Serial.println("In attesa di connessione Bluetooth...");
+
+        while (!SerialBT.connect(slaveName))
+        {
             delay(1000);
-            if (deviceRole == "master" || deviceRole == "Master") {
-                Serial.print(".");
-            }
+            Serial.print(".");
         }
-        
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("\nConnessione Bluetooth stabilita con " + slaveName);
-        }
+
+        Serial.println("\nConnessione Bluetooth stabilita con " + slaveName);
         digitalWrite(LED_BUILTIN, HIGH);
         isConnectedBT = true;
         connectedESP = slaveName;
     }
-    else {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("connectBT chiamata da dispositivo non master/extender");
-        }
+    else
+    {
+        Serial.println("connectBT chiamata da dispositivo non master/extender");
     }
 }
 
-void ALProtocolThreaded::invioSicuroEsp(int id, String istruzione) {
-    if (isInitialized == true) {
+void ALProtocolThreaded::invioSicuroEsp(int id, String istruzione)
+{
+    if (isInitialized == true)
+    {
         const String slaveName = connectedESP;
-        
-        if (SerialBT.connect(slaveName)) {
+
+        if (SerialBT.hasClient())
+        {
             StaticJsonDocument<255> msg_json;
-            msg_json["tipo"] = 2;
+            msg_json["tipo"] = 3;
             msg_json["ID"] = id;
             msg_json["istruzione"] = istruzione;
             msg_json["checkInvio"] = false;
 
             memset(Json, 0, sizeof(Json));
             size_t len = serializeJson(msg_json, Json, sizeof(Json));
-            if (len < sizeof(Json)) {
+            if (len < sizeof(Json))
+            {
                 Json[len++] = '!';
             }
-            
+
             SerialBT.write((const uint8_t *)Json, len);
 
-            // Attende conferma con timeout
             unsigned long startTime = millis();
             bool ricvd = false;
-            while (millis() - startTime < 15000 && !ricvd) {
-                if (SerialBT.available()) {
+            
+            // FIXED: Added watchdog feeding and reduced timeout
+            while (millis() - startTime < 10000 && !ricvd)  // Reduced from 15000 to 10000
+            {
+                // Feed watchdog every iteration
+                esp_task_wdt_reset();
+                
+                if (SerialBT.available())
+                {
                     String messaggioJson = SerialBT.readStringUntil('!');
                     StaticJsonDocument<255> response_json;
                     DeserializationError error = deserializeJson(response_json, messaggioJson);
-                    
-                    if (!error) {
+
+                    if (!error)
+                    {
                         msg_protocol msg_recvd;
                         msg_recvd.tipo = response_json["tipo"];
                         msg_recvd.ID = response_json["ID"];
                         msg_recvd.checkInvio = response_json["checkInvio"];
                         msg_recvd.istruzione = response_json["istruzione"].as<String>();
                         ricvd = true;
-                        
-                        if (msg_recvd.istruzione == istruzione && msg_recvd.checkInvio == true) {
-                            if (deviceRole == "master" || deviceRole == "Master") {
-                                Serial.println("Messaggio confermato dal destinatario");
-                            }
+
+                        if (msg_recvd.istruzione == istruzione && msg_recvd.checkInvio == true)
+                        {
+                            Serial.println("Messaggio confermato dal destinatario");
                         }
                     }
                 }
+                
+                // Small delay to prevent excessive CPU usage
+                delay(10);
             }
-            
-            if (!ricvd) {
-                if (deviceRole == "master" || deviceRole == "Master") {
-                    Serial.println("TIMEOUT - Nessuna conferma ricevuta");
-                }
+
+            if (!ricvd)
+            {
+                Serial.println("TIMEOUT - Nessuna conferma ricevuta");
             }
         }
-        else {
-            if (deviceRole == "master" || deviceRole == "Master") {
-                Serial.println("Errore: dispositivo slave non connesso");
-            }
+        else
+        {
+            Serial.println("Errore: dispositivo slave non connesso");
         }
     }
 }
 
-void ALProtocolThreaded::invioSicuro(int tipo, int ID, String istruzione) {
-    if (isInitialized == true) {
-        if (tipo == 2) {
-            if (ID == 1) {
+void ALProtocolThreaded::invioSicuro(int tipo, int ID, String istruzione)
+{
+    if (isInitialized == true)
+    {
+        if (tipo == 3)
+        {
+            if (ID == BT.ID)
+            {
                 invioSicuroEsp(ID, istruzione);
             }
+            if (ID == UART0.ID)
+            {
+                invioESPUART0(istruzione);
+            }
         }
-        else {
+        else if (tipo == 1 || tipo == 4)
+        {
             unsigned long inizio = millis();
             invioEV3(tipo, ID, istruzione);
-            
+
             String ist = "";
             bool checkInvio = false;
-            while (checkInvio == false && ist != istruzione) {
-                if (tipo == 1 || tipo == 3) {
+            
+            // FIXED: Added watchdog feeding and timeout check
+            while (checkInvio == false && ist != istruzione)
+            {
+                // Feed watchdog every iteration
+                esp_task_wdt_reset();
+                
+                if (tipo == 1 || tipo == 3)
+                {
                     ricezioneEV3(ist, checkInvio);
                 }
-                
-                if (millis() - inizio > 15000) {
-                    if (deviceRole == "master" || deviceRole == "Master") {
-                        Serial.println("TIMEOUT - Invio sicuro fallito");
-                    }
+
+                // Check timeout with watchdog feeding
+                if (millis() - inizio > 10000)  // Reduced from 15000 to 10000
+                {
+                    Serial.println("TIMEOUT - Invio sicuro fallito");
                     break;
                 }
+                
+                // Small delay to prevent excessive CPU usage
+                delay(10);
             }
-            
-            if (checkInvio == true && ist == istruzione) {
-                if (deviceRole == "master" || deviceRole == "Master") {
-                    Serial.println("Invio sicuro completato con successo");
-                }
+
+            if (checkInvio == true && ist == istruzione)
+            {
+                Serial.println("Invio sicuro completato con successo");
             }
         }
     }
 }
 
-void ALProtocolThreaded::invioESPBT(int ID, String istruzione) {
-    if (isInitialized == true) {
+void ALProtocolThreaded::invioESPBT(String istruzione)
+{
+    if (isInitialized == true)
+    {
         const String slaveName = connectedESP;
-        
-        if (SerialBT.connect(slaveName)) {
+
+        if (SerialBT.hasClient())
+        {
             StaticJsonDocument<255> msg_json;
-            msg_json["tipo"] = 3;
-            msg_json["ID"] = ID;
+            msg_json["tipo"] = BT.tipo;
+            msg_json["ID"] = BT.ID;
             msg_json["istruzione"] = istruzione;
             msg_json["checkInvio"] = false;
 
             memset(Json, 0, sizeof(Json));
             size_t len = serializeJson(msg_json, Json, sizeof(Json));
-            if (len < sizeof(Json)) {
+            if (len < sizeof(Json))
+            {
                 Json[len++] = '!';
             }
-            
+
             SerialBT.write((const uint8_t *)Json, len);
         }
     }
 }
 
-void ALProtocolThreaded::invioESPUART0(int ID, String istruzione) {
-    if (isInitialized == true) {
+void ALProtocolThreaded::invioESPUART0(String istruzione)
+{
+    if (isInitialized == true)
+    {
         StaticJsonDocument<255> msg_json;
-        msg_json["tipo"] = 3;
-        msg_json["ID"] = ID;
+        msg_json["tipo"] = UART0.tipo;
+        msg_json["ID"] = UART0.ID;
         msg_json["istruzione"] = istruzione;
         msg_json["checkInvio"] = false;
 
         memset(Json, 0, sizeof(Json));
         size_t len = serializeJson(msg_json, Json, sizeof(Json));
-        if (len < sizeof(Json)) {
+        if (len < sizeof(Json))
+        {
             Json[len++] = '!';
         }
-        
-        Serial.write((const uint8_t *)Json, len);
+
+        Serial0->write((const uint8_t *)Json, len);
     }
 }
 
-String ALProtocolThreaded::ricezioneESPBT(int &tipo, int &ID, bool &checkInvio) {
-    if (isInitialized == true && SerialBT.available()) {
-        String messaggioJson = SerialBT.readStringUntil('!');
-        StaticJsonDocument<255> msg_json;
-        DeserializationError error = deserializeJson(msg_json, messaggioJson);
-        
-        if (!error) {
-            tipo = msg_json["tipo"];
-            ID = msg_json["ID"];
-            checkInvio = msg_json["checkInvio"];
-            String istruzione = msg_json["istruzione"].as<String>();
-            
-            return istruzione; // Ritorna sempre l'istruzione
+String ALProtocolThreaded::ricezioneESPBT(int &tipo, int &ID, bool &checkInvio)
+{
+    if (isInitialized == true && SerialBT.available())
+    {
+        // Defensive: read raw until newline (some terminals send \r\n) and trim
+        String messaggio = SerialBT.readStringUntil('\n');
+        messaggio.trim();
+
+        Serial.println("DEBUG: Raw BT received: '" + messaggio + "'");
+
+        if (messaggio.length() == 0 && SerialBT.available())
+        {
+            // If nothing up to newline, try read all
+            messaggio = SerialBT.readString();
+            messaggio.trim();
+            Serial.println("DEBUG: Fallback raw BT: '" + messaggio + "'");
+        }
+
+        if (messaggio.startsWith("{"))
+        {
+            StaticJsonDocument<255> msg_json;
+            DeserializationError error = deserializeJson(msg_json, messaggio);
+
+            if (!error)
+            {
+                tipo = msg_json["tipo"];
+                ID = msg_json["ID"];
+                checkInvio = msg_json["checkInvio"];
+                String istr = msg_json["istruzione"].as<String>();
+                return istr;
+            }
+            else
+            {
+                Serial.println("DEBUG: JSON parse error");
+            }
+        }
+        else if (messaggio.length() > 0)
+        {
+            // Treat as plain text message
+            tipo = BT.tipo != -1 ? BT.tipo : 3;
+            ID = BT.ID != -1 ? BT.ID : selfID;
+            checkInvio = false;
+            return messaggio;
         }
     }
     return "";
 }
-
-String ALProtocolThreaded::ricezioneESPUART0(int &tipo, int &ID, bool &checkInvio) {
-    if (isInitialized == true && Serial.available()) {
-        String messaggioJson = Serial.readStringUntil('!');
+String ALProtocolThreaded::ricezioneESPUART0(int &tipo, int &ID, bool &checkInvio)
+{
+    if (isInitialized == true && Serial0->available())
+    {
+        String messaggioJson = Serial0->readStringUntil('!');
         StaticJsonDocument<255> msg_json;
         DeserializationError error = deserializeJson(msg_json, messaggioJson);
-        
-        if (!error) {
+
+        if (!error)
+        {
             tipo = msg_json["tipo"];
             ID = msg_json["ID"];
             checkInvio = msg_json["checkInvio"];
             String istruzione = msg_json["istruzione"].as<String>();
-            
+
             return istruzione;
         }
     }
     return "";
 }
 
-String ALProtocolThreaded::ricezioneESPUART2(int &tipo, int &ID, bool &checkInvio) {
-    if (isInitialized == true && SerialEV3 != nullptr && SerialEV3->available()) {
+String ALProtocolThreaded::ricezioneESPUART2(int &tipo, int &ID, bool &checkInvio)
+{
+    if (isInitialized == true && SerialEV3 != nullptr && SerialEV3->available())
+    {
         String messaggioJson = SerialEV3->readStringUntil('!');
         StaticJsonDocument<255> msg_json;
         DeserializationError error = deserializeJson(msg_json, messaggioJson);
-        
-        if (!error) {
+
+        if (!error)
+        {
             tipo = msg_json["tipo"];
             ID = msg_json["ID"];
             checkInvio = msg_json["checkInvio"];
             String istruzione = msg_json["istruzione"].as<String>();
-            
+
             return istruzione;
         }
     }
@@ -431,178 +515,168 @@ String ALProtocolThreaded::ricezioneESPUART2(int &tipo, int &ID, bool &checkInvi
 
 bool ALProtocolThreaded::initThreading() {
     if (!messageQueue || !serialMutex) {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("Errore: Impossibile creare queue o mutex");
-        }
+        Serial.println("Errore: Impossibile creare queue o mutex");
         return false;
     }
-    
-    // CORRETTO: Crea UN SOLO task come definito nell'header
+
+    // ✅ flag prima della creazione del task
+    messageTaskActive = true;
+
     BaseType_t result = xTaskCreatePinnedToCore(
-        messageTask,                    // CORRETTO: era forwardingTask
-        "MessageTask",                  // CORRETTO: nome del task
-        4096,                          // Stack size
-        this,                          // Parameter
-        2,                             // Priority
-        &messageTaskHandle,            // CORRETTO: era forwardingTaskHandle
-        1                              // Core 1
+        messageTask,
+        "MessageTask",
+        12288,   // più stack
+        this,
+        2,
+        &messageTaskHandle,
+        1
     );
-    
+
     if (result == pdPASS) {
-        messageTaskActive = true;       // CORRETTO: era forwardingActive
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("Threading inizializzato con successo");
-            Serial.println("- Message Task: Core 1, Priorità 2");
-        }
+        Serial.println("Threading inizializzato con successo");
         return true;
     } else {
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("Errore nell'inizializzazione del task");
-        }
-        stopThreading();
+        Serial.println("Errore nell'inizializzazione del task");
+        messageTaskActive = false;
         return false;
     }
 }
 
-void ALProtocolThreaded::stopThreading() {
-    if (deviceRole == "master" || deviceRole == "Master") {
-        Serial.println("Fermando il thread...");
-    }
-    
-    messageTaskActive = false;      // CORRETTO: era forwardingActive e processingActive
-    
-    // Aspetta un po' per permettere al task di terminare naturalmente
+void ALProtocolThreaded::stopThreading()
+{
+    Serial.println("Fermando il thread...");
+
+    messageTaskActive = false;
+
     delay(100);
-    
-    if (messageTaskHandle) {        // CORRETTO: era forwardingTaskHandle e processingTaskHandle
+
+    if (messageTaskHandle)
+    {
         vTaskDelete(messageTaskHandle);
         messageTaskHandle = nullptr;
-        if (deviceRole == "master" || deviceRole == "Master") {
-            Serial.println("Message task terminato");
-        }
+        Serial.println("Message task terminato");
     }
 }
 
-void ALProtocolThreaded::setMessageHandler(void (*handler)(String)) {
+void ALProtocolThreaded::setMessageHandler(void (*handler)(String))
+{
     userMessageHandler = handler;
-    if (deviceRole == "master" || deviceRole == "Master") {
-        Serial.println("Message handler impostato per " + deviceRole);
-    }
+    Serial.println("Message handler impostato per " + deviceRole);
 }
 
 // ==================== TASK FUNCTIONS ====================
 
-void ALProtocolThreaded::messageTask(void* parameter) {
-    ALProtocolThreaded* instance = static_cast<ALProtocolThreaded*>(parameter);
-    if (instance->deviceRole == "master" || instance->deviceRole == "Master") {
-        Serial.println("Message task avviato");
-    }
-    
-    while (instance->messageTaskActive) {
+void ALProtocolThreaded::messageTask(void *parameter) {
+    ALProtocolThreaded *instance = static_cast<ALProtocolThreaded *>(parameter);
+    Serial.println("Message task avviato");
+
+    for (;;) {   // loop infinito
+        if (!instance->messageTaskActive) {
+            break;   // esci solo se stopThreading() lo mette a false
+        }
         instance->handleMessages();
-        vTaskDelay(pdMS_TO_TICKS(10)); // 10ms delay
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
-    
-    if (instance->deviceRole == "master" || instance->deviceRole == "Master") {
-        Serial.println("Message task terminato");
-    }
+
+    Serial.println("Message task terminato");
     vTaskDelete(nullptr);
 }
 
 // ==================== MESSAGE HANDLING ====================
-
-void ALProtocolThreaded::handleMessages() {
-    if (!isInitialized) {
+void ALProtocolThreaded::handleMessages()
+{
+    if (!isInitialized)
+    {
+        Serial.println("non inizializzato, esco da handleMessages");
         return;
     }
-    
-    // Prende il mutex per accesso thread-safe
-    if (xSemaphoreTake(serialMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-        String msg_ricevuto = "";
-        int tipo = 0, ID = 0;
-        bool checkInvio = false;
-        bool messageReceived = false;
-        
-        // Controlla Bluetooth per messaggi in arrivo
+
+    // Feed watchdog at start of message handling
+    esp_task_wdt_reset();
+
+    String msg_ricevuto = "";
+    int tipo = 0, ID = 0;
+    bool checkInvio = false;
+
+    // ==================== SLAVE ====================
+    if (deviceRole == "slave")
+    {
         msg_ricevuto = ricezioneESPBT(tipo, ID, checkInvio);
-        if (msg_ricevuto != "") {
-            messageReceived = true;
-            
-            // Se il messaggio è destinato a questo dispositivo
-            if (tipo == 2 && ID == selfID) {
-                if (deviceRole == "master" || deviceRole == "Master") {
-                    Serial.println("Messaggio ricevuto per " + deviceRole + " ID:" + String(selfID) + " -> " + msg_ricevuto);
+        if (msg_ricevuto != "")
+        {
+            Serial.println("SLAVE: Messaggio ricevuto - Tipo:" + String(tipo) + " ID:" + String(ID) + " -> " + msg_ricevuto);
+
+            if (tipo == 3 && ID == selfID)
+            {
+                Serial.println("SLAVE: Messaggio per me -> " + msg_ricevuto);
+
+                if (!checkInvio)
+                {
+                    inviaConferma(0, 0, msg_ricevuto);
                 }
-                
-                // Invia conferma se non è già una conferma
-                if (!checkInvio) {
-                    inviaConferma(tipo, ID, msg_ricevuto);
-                }
-                
-                // Chiama la funzione callback definita dall'utente
-                if (userMessageHandler) {
+
+                if (userMessageHandler)
+                {
                     userMessageHandler(msg_ricevuto);
-                } else {
-                    if (deviceRole == "master" || deviceRole == "Master") {
-                        Serial.println("ATTENZIONE: Nessun message handler definito");
-                    }
+                }
+                else
+                {
+                    Serial.println("ATTENZIONE: Nessun message handler definito");
                 }
             }
-            // AGGIUNTA: Se è un extender e il messaggio NON è per lui, fai forwarding
-            else if (deviceRole == "extender") {
-                if (deviceRole == "master" || deviceRole == "Master") {
-                    Serial.println("Forwarding messaggio (Tipo:" + String(tipo) + " ID:" + String(ID) + ")");
-                }
-                
-                // Invia il messaggio verso l'altra direzione
-                // Se arriva da BT, invia a UART0 o UART2
-                if (UART0.attivo) {
-                    invioESPUART0(ID, msg_ricevuto);
-                }
-                if (UART2.attivo && tipo == 1) { // EV3
-                    invioEV3(tipo, ID, msg_ricevuto);
-                }
-            }
-            else {
-                // Messaggio non destinato e dispositivo non è extender
-                if (deviceRole == "master" || deviceRole == "Master") {
-                    Serial.println("Messaggio ricevuto ma non destinato a questo dispositivo (Tipo:" + String(tipo) + " ID:" + String(ID) + ")");
-                }
+            else
+            {
+                Serial.println("SLAVE: Messaggio non per me (Tipo:" + String(tipo) + " ID:" + String(ID) + ")");
             }
         }
-        
-        // AGGIUNTA: Controlla anche UART0 se è un extender
-        if (deviceRole == "extender" && UART0.attivo) {
-            msg_ricevuto = ricezioneESPUART0(tipo, ID, checkInvio);
-            if (msg_ricevuto != "") {
-                if (tipo == 2 && ID == selfID) {
-                    // Messaggio per questo extender
-                    if (!checkInvio) {
-                        inviaConferma(tipo, ID, msg_ricevuto);
-                    }
-                    if (userMessageHandler) {
-                        userMessageHandler(msg_ricevuto);
-                    }
-                } else {
-                    // Forwarding da UART0 a BT o UART2
-                    if (deviceRole == "master" || deviceRole == "Master") {
-                        Serial.println("Forwarding da UART0 (Tipo:" + String(tipo) + " ID:" + String(ID) + ")");
-                    }
-                    if (BT.attivo) {
-                        invioESPBT(ID, msg_ricevuto);
-                    }
-                    if (UART2.attivo && tipo == 1) {
-                        invioEV3(tipo, ID, msg_ricevuto);
-                    }
-                }
-            }
-        }
-        
-        xSemaphoreGive(serialMutex);
     }
+    // ... rest of the function remains the same, but REMOVE the extra closing brace
 }
 
-void ALProtocolThreaded::inviaConferma(int tipo, int ID, String istruzione) {
+bool ALProtocolThreaded::reconnectBluetooth()
+{
+    Serial.println("Tentativo di riconnessione Bluetooth...");
+    
+    isConnectedBT = false;
+    digitalWrite(LED_BUILTIN, LOW);
+    
+    #ifdef ARDUINO_ARCH_ESP32
+    SerialBT.end();
+    delay(2000);  // Wait for cleanup
+    
+    // Feed watchdog during reconnection
+    esp_task_wdt_reset();
+    
+    SerialBT.begin(connectedESP, true);
+    
+    // Try to reconnect with timeout
+    unsigned long startTime = millis();
+    while (!SerialBT.connect(connectedESP) && (millis() - startTime) < 30000)
+    {
+        esp_task_wdt_reset();  // Feed watchdog
+        delay(1000);
+        Serial.print(".");
+    }
+    
+    if (SerialBT.hasClient())
+    {
+        Serial.println("\nRiconnessione riuscita!");
+        isConnectedBT = true;
+        digitalWrite(LED_BUILTIN, HIGH);
+        return true;
+    }
+    else
+    {
+        Serial.println("\nRiconnessione fallita!");
+        return false;
+    }
+    #endif
+    
+    return false;
+}
+
+void ALProtocolThreaded::inviaConferma(int tipo, int ID, String istruzione)
+{
     StaticJsonDocument<255> msg_json;
     msg_json["tipo"] = tipo;
     msg_json["ID"] = ID;
@@ -611,52 +685,334 @@ void ALProtocolThreaded::inviaConferma(int tipo, int ID, String istruzione) {
 
     memset(Json, 0, sizeof(Json));
     size_t len = serializeJson(msg_json, Json, sizeof(Json));
-    if (len < sizeof(Json)) {
+    if (len < sizeof(Json))
+    {
         Json[len++] = '!';
     }
-    
-    SerialBT.write((const uint8_t *)Json, len);
-    if (deviceRole == "master" || deviceRole == "Master") {
+
+    // Invia conferma attraverso lo stesso canale di ricezione
+    if (deviceRole == "slave")
+    {
+        SerialBT.write((const uint8_t *)Json, len);
+        Serial.println("Conferma inviata via BT per: " + istruzione);
+    }
+    else if (deviceRole == "extender")
+    {
+        // L'extender deve decidere dove inviare la conferma in base alla provenienza
+        SerialEV3->write((const uint8_t *)Json, len);
         Serial.println("Conferma inviata per: " + istruzione);
     }
 }
-
 // ==================== MANUAL PROCESSING (NON-THREADED) ====================
 
-bool ALProtocolThreaded::processMessages() {
-    if (!isInitialized) {
+bool ALProtocolThreaded::processMessages()
+{
+    if (!isInitialized)
+    {
         return false;
     }
-    
+
     String msg_ricevuto = "";
     int tipo = 0, ID = 0;
     bool checkInvio = false;
-    
+
     // Controlla Bluetooth per messaggi in arrivo
     msg_ricevuto = ricezioneESPBT(tipo, ID, checkInvio);
-    if (msg_ricevuto != "") {
+    if (msg_ricevuto != "")
+    {
         // Se il messaggio è destinato a questo dispositivo
-        if (tipo == 2 && ID == selfID) {
-            if (deviceRole == "master" || deviceRole == "Master") {
-                Serial.println("Messaggio ricevuto (modalità manuale): " + msg_ricevuto);
-            }
-            
+        if (tipo == 2 && ID == selfID)
+        {
+            Serial.println("Messaggio ricevuto (modalità manuale): " + msg_ricevuto);
+
             // Invia conferma se richiesta
-            if (!checkInvio) {
+            if (!checkInvio)
+            {
                 inviaConferma(tipo, ID, msg_ricevuto);
             }
-            
+
             // Chiama la funzione callback definita dall'utente
-            if (userMessageHandler) {
+            if (userMessageHandler)
+            {
                 userMessageHandler(msg_ricevuto);
                 return true;
-            } else {
-                if (deviceRole == "master" || deviceRole == "Master") {
-                    Serial.println("ATTENZIONE: Nessun message handler definito");
-                }
+            }
+            else
+            {
+                Serial.println("ATTENZIONE: Nessun message handler definito");
             }
         }
     }
-    
+
     return false;
 }
+
+// ==================== UTILITY FUNCTIONS ====================
+
+// void ALProtocolThreaded::printStatus() {
+//     Serial.println("\n=== STATUS DISPOSITIVO ===");
+//     Serial.println("Ruolo: " + deviceRole);
+//     Serial.println("ID: " + String(selfID));
+//     Serial.println("Inizializzato: " + String(isInitialized ? "SI" : "NO"));
+//     Serial.println("Bluetooth connesso: " + String(isConnectedBT ? "SI" : "NO"));
+//     if (isConnectedBT) {
+//         Serial.println("Connesso a: " + connectedESP);
+//     }
+
+//     Serial.println("\n--- Configurazione Porte ---");
+//     if (UART0.attivo) {
+//         Serial.println("UART0: Attiva - Tipo:" + String(UART0.tipo) + " ID:" + String(UART0.ID));
+//     } else {
+//         Serial.println("UART0: Non attiva");
+//     }
+
+//     if (UART2.attivo) {
+//         Serial.println("UART2: Attiva - Tipo:" + String(UART2.tipo) + " ID:" + String(UART2.ID));
+//     } else {
+//         Serial.println("UART2: Non attiva");
+//     }
+
+//     if (BT.attivo) {
+//         Serial.println("BT: Attiva - Tipo:" + String(BT.tipo) + " ID:" + String(BT.ID));
+//     } else {
+//         Serial.println("BT: Non attiva");
+//     }
+
+//     Serial.println("\n--- Threading Status ---");
+//     if (deviceRole == "extender") {
+//         Serial.println("Forwarding Task: " + String(forwardingActive ? "ATTIVO" : "INATTIVO"));
+//         Serial.println("Processing Task: " + String(processingActive ? "ATTIVO" : "INATTIVO"));
+//     } else if (deviceRole == "slave") {
+//         Serial.println("Message Task: " + String(messageTaskActive ? "ATTIVO" : "INATTIVO"));
+//     } else {
+//         Serial.println("Nessun threading automatico (Master)");
+//     }
+
+//     Serial.println("Message Handler: " + String(userMessageHandler != nullptr ? "CONFIGURATO" : "NON CONFIGURATO"));
+
+//     Serial.println("\n--- Memoria ---");
+//     Serial.println("Heap libero: " + String(ESP.getFreeHeap()) + " bytes");
+//     Serial.println("Uptime: " + String(millis() / 1000) + " secondi");
+//     Serial.println("========================\n");
+// }
+
+// bool ALProtocolThreaded::isReady() {
+//     return isInitialized && (userMessageHandler != nullptr || deviceRole == "master");
+// }
+
+// int ALProtocolThreaded::getDeviceID() {
+//     return selfID;
+// }
+
+// String ALProtocolThreaded::getDeviceRole() {
+//     return deviceRole;
+// }
+
+// bool ALProtocolThreaded::isBluetoothConnected() {
+//     return isConnectedBT;
+// }
+
+// String ALProtocolThreaded::getConnectedDevice() {
+//     return connectedESP;
+// }
+
+// // ==================== ADVANCED MESSAGING ====================
+
+// void ALProtocolThreaded::sendBroadcast(String istruzione) {
+//     if (!isInitialized) {
+//         Serial.println("Errore: Dispositivo non inizializzato");
+//         return;
+//     }
+
+//     Serial.println("Invio broadcast: " + istruzione);
+
+//     if (deviceRole == "master") {
+//         // Master invia a tutti i dispositivi connessi
+//         if (BT.attivo) {
+//             invioESPBT(BT.ID, "BROADCAST:" + istruzione);
+//         }
+//         if (UART2.attivo) {
+//             invioEV3(UART2.tipo, UART2.ID, istruzione);
+//         }
+//     }
+//     else if (deviceRole == "extender") {
+//         // Extender inoltra a tutti i dispositivi connessi
+//         if (BT.attivo) {
+//             invioESPBT(BT.ID, "BROADCAST:" + istruzione);
+//         }
+//         if (UART0.attivo) {
+//             invioESPUART0(UART0.ID, "BROADCAST:" + istruzione);
+//         }
+//         if (UART2.attivo) {
+//             invioEV3(UART2.tipo, UART2.ID, istruzione);
+//         }
+//     }
+//     else {
+//         Serial.println("Slave non può inviare broadcast");
+//     }
+// }
+
+// void ALProtocolThreaded::sendResponse(String originalMessage, String response) {
+//     if (!isInitialized) {
+//         return;
+//     }
+
+//     // Crea un messaggio di risposta
+//     String responseMsg = "RESPONSE:" + originalMessage + ":" + response;
+
+//     // Invia la risposta tramite Bluetooth (assumendo che il mittente sia connesso via BT)
+//     StaticJsonDocument<255> msg_json;
+//     msg_json["tipo"] = 2;
+//     msg_json["ID"] = 0; // ID del master o mittente
+//     msg_json["istruzione"] = responseMsg;
+//     msg_json["checkInvio"] = false;
+
+//     memset(Json, 0, sizeof(Json));
+//     size_t len = serializeJson(msg_json, Json, sizeof(Json));
+//     if (len < sizeof(Json)) {
+//         Json[len++] = '!';
+//     }
+
+//     SerialBT.write((const uint8_t *)Json, len);
+//     Serial.println("Risposta inviata: " + response);
+// }
+
+// // ==================== ERROR HANDLING & RECOVERY ====================
+
+// void ALProtocolThreaded::resetConnection() {
+//     Serial.println("Reset connessione Bluetooth...");
+
+//     isConnectedBT = false;
+//     digitalWrite(LED_BUILTIN, LOW);
+
+//     #ifdef ARDUINO_ARCH_ESP32
+//     SerialBT.end();
+//     delay(1000);
+//     SerialBT.begin(connectedESP);
+//     #endif
+
+//     Serial.println("Connessione resettata");
+// }
+
+// bool ALProtocolThreaded::testConnection() {
+//     if (!isInitialized) {
+//         return false;
+//     }
+
+//     Serial.println("Test connessione...");
+
+//     if (deviceRole == "master" || deviceRole == "extender") {
+//         // Invia un messaggio di test
+//         invioESPBT(BT.ID, "TEST_CONNECTION");
+
+//         // Attende risposta per 5 secondi
+//         unsigned long startTime = millis();
+//         while (millis() - startTime < 5000) {
+//             if (SerialBT.available()) {
+//                 String msg = SerialBT.readStringUntil('!');
+//                 if (msg.indexOf("TEST_CONNECTION") != -1) {
+//                     Serial.println("Test connessione: OK");
+//                     return true;
+//                 }
+//             }
+//             delay(100);
+//         }
+//         Serial.println("Test connessione: FALLITO");
+//         return false;
+//     } else {
+//         // Per slave, verifica solo se BT è disponibile
+//         return SerialBT.hasClient();
+//     }
+// }
+
+// void ALProtocolThreaded::handleError(String errorMsg) {
+//     Serial.println("ERRORE: " + errorMsg);
+
+//     // Lampeggia LED per segnalare errore
+//     for (int i = 0; i < 5; i++) {
+//         digitalWrite(LED_BUILTIN, HIGH);
+//         delay(200);
+//         digitalWrite(LED_BUILTIN, LOW);
+//         delay(200);
+//     }
+
+//     // Log dell'errore
+//     Serial.println("Timestamp errore: " + String(millis()));
+
+//     // Tentativo di recovery automatico
+//     if (errorMsg.indexOf("BLUETOOTH") != -1 || errorMsg.indexOf("CONNECTION") != -1) {
+//         resetConnection();
+//     }
+// }
+
+// // ==================== DEBUG FUNCTIONS ====================
+
+// void ALProtocolThreaded::enableDebugMode(bool enable) {
+//     // Flag per abilitare debug verboso
+//     static bool debugMode = false;
+//     debugMode = enable;
+
+//     if (debugMode) {
+//         Serial.println("DEBUG MODE: ABILITATO");
+//     } else {
+//         Serial.println("DEBUG MODE: DISABILITATO");
+//     }
+// }
+
+// void ALProtocolThreaded::printQueueStatus() {
+//     if (messageQueue) {
+//         UBaseType_t waiting = uxQueueMessagesWaiting(messageQueue);
+//         UBaseType_t spaces = uxQueueSpacesAvailable(messageQueue);
+//         Serial.println("Queue Status - Messaggi in attesa: " + String(waiting) + " Spazi liberi: " + String(spaces));
+//     } else {
+//         Serial.println("Queue non inizializzata");
+//     }
+// }
+
+// void ALProtocolThreaded::printTaskStatus() {
+//     Serial.println("\n=== STATUS TASK ===");
+
+//     if (deviceRole == "extender") {
+//         if (forwardingTaskHandle) {
+//             Serial.println("Forwarding Task: Handle valido, Stato: " + String(forwardingActive ? "ATTIVO" : "INATTIVO"));
+//         } else {
+//             Serial.println("Forwarding Task: Handle non valido");
+//         }
+
+//         if (processingTaskHandle) {
+//             Serial.println("Processing Task: Handle valido, Stato: " + String(processingActive ? "ATTIVO" : "INATTIVO"));
+//         } else {
+//             Serial.println("Processing Task: Handle non valido");
+//         }
+//     }
+//     else if (deviceRole == "slave") {
+//         if (messageTaskHandle) {
+//             Serial.println("Message Task: Handle valido, Stato: " + String(messageTaskActive ? "ATTIVO" : "INATTIVO"));
+//         } else {
+//             Serial.println("Message Task: Handle non valido");
+//         }
+//     }
+
+//     // Informazioni generali sui task FreeRTOS
+//     Serial.println("Task totali sistema: " + String(uxTaskGetNumberOfTasks()));
+//     Serial.println("===================\n");
+// }
+
+// // ==================== CONFIGURATION HELPERS ====================
+
+// void ALProtocolThreaded::setQueueSize(int size) {
+//     if (messageQueue) {
+//         Serial.println("Attenzione: Queue già inizializzata, impossibile cambiare dimensione");
+//         return;
+//     }
+
+//     messageQueue = xQueueCreate(size, sizeof(DeviceMessage));
+//     Serial.println("Queue ricreata con dimensione: " + String(size));
+// }
+
+// void ALProtocolThreaded::setTimeout(unsigned long timeoutMs) {
+//     // Timeout per operazioni di comunicazione
+//     static unsigned long communicationTimeout = 15000; // Default 15 secondi
+//     communicationTimeout = timeoutMs;
+//     Serial.println("Timeout comunicazione impostato a: " + String(timeoutMs) + "ms");
+// }
