@@ -1,32 +1,56 @@
 #include <AL_threading.h>
 
-int ledPind = 13;
+int ledPin = 13;  // Fixed typo: was "ledPind"
 
 ALProtocolThreaded alProtocol;
 
-void handleExtenderMessage(String istruzione) {
-
+void handleSlaveMessage(String istruzione) {
+  Serial.println("Received instruction: " + istruzione);
+  
   if (istruzione == "LEDON") {
-    digitalWrite(ledPind, HIGH);   // turn the LED on (HIGH is the voltage level)
+    digitalWrite(ledPin, HIGH);
+    Serial.println("LED turned ON");
   } else if (istruzione == "LEDOFF") {
-    digitalWrite(ledPind, LOW);    // turn the LED off by making the voltage LOW
+    digitalWrite(ledPin, LOW);
+    Serial.println("LED turned OFF");
+  } else {
+    Serial.println("Unknown instruction: " + istruzione);
   }
 }
 
 void setup() {
-  pinMode(ledPind, OUTPUT);
-  digitalWrite(ledPind, LOW);    // turn the LED off by making the voltage LOW
-
-  alProtocol.inizializzazione("slave", "Slave1", 1);
-  alProtocol.mappaturaPorte(-1, -1, -1, -1, 0, 1);
-  alProtocol.setMessageHandler(handleExtenderMessage);
+  Serial.begin(115200);
+  delay(1000);
+  
+  pinMode(ledPin, OUTPUT);
+  digitalWrite(ledPin, LOW);
+  
+  Serial.println("Initializing slave...");
+  alProtocol.inizializzazione("slave", "Slave1", 1); // Slave ID = 1
+  // Slave receives from master via BT: tipo=0 (ESPMaster), ID=0
+  alProtocol.mappaturaPorte(-1, -1, -1, -1, 0, 0);
+  
+  alProtocol.setMessageHandler(handleSlaveMessage);
+  
   if (alProtocol.initThreading()) {
-    Serial.println("Threading inizializzato con successo");
+    Serial.println("Threading initialized successfully");
   } else {
-    Serial.println("Errore nell'inizializzazione del threading");
+    Serial.println("Error initializing threading");
+    return;
   }
 }
 
 void loop() {
-
+  alProtocol.handleMessages();
+  // NON chiamare processMessages() se usi il threading!
+  // Il sistema di threading gestisce automaticamente i messaggi
+  delay(100);
+  
+  // Status ogni 10 secondi
+  static unsigned long lastStatus = 0;
+  if (millis() - lastStatus > 10000) {
+    Serial.println("Slave running, waiting for commands...");
+    Serial.println("Free heap: " + String(ESP.getFreeHeap()));
+    lastStatus = millis();
+  }
 }

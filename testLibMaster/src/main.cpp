@@ -9,13 +9,14 @@ void setup() {
 }
 
 void loop() {
+  Serial.println("Invio comandi...");
   alProtocol.invioSicuro(3, 1, "LEDON");
   delay(5000);  
   alProtocol.invioSicuro(3, 1, "LEDOFF");
   delay(5000);
-  alProtocol.invioESPUART0(1, "LEDON");
+  alProtocol.invioESPUART0("LEDON");
   delay(5000);  
-  alProtocol.invioESPUART0(1, "LEDOFF");
+  alProtocol.invioESPUART0("LEDOFF");
   delay(5000);
   alProtocol.invioSicuro(3, 2, "LEDON");
   delay(5000);  
