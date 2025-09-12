@@ -4,7 +4,7 @@ ALProtocolThreaded alProtocol;
 
 void setup() {
   alProtocol.inizializzazione("master", "ESP32_Master", 1);
-  alProtocol.mappaturaPorte(-1, -1, -1, -1, 3, 1);
+  alProtocol.mappaturaPorte(2, 1, -1, -1, 3, 1);
   alProtocol.connectBT("Slave1");
 }
 

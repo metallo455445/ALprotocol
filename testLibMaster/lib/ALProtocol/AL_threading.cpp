@@ -7,6 +7,7 @@
 ALProtocolThreaded::ALProtocolThreaded()
 {
     SerialEV3 = nullptr;
+    Serial0 = nullptr;
     isInitialized = false;
     isConnectedBT = false;
     messageTaskHandle = nullptr;
@@ -23,6 +24,10 @@ ALProtocolThreaded::~ALProtocolThreaded()
     if (SerialEV3 != nullptr)
     {
         delete SerialEV3;
+    }
+    if (Serial0 != nullptr)
+    {
+        delete Serial0;
     }
     if (messageQueue)
     {
@@ -65,6 +70,8 @@ void ALProtocolThreaded::inizializzazione(String ruolo, String espName, int IDpr
         deviceRole = "master";
         SerialEV3 = new HardwareSerial(2);
         SerialEV3->begin(115200, SERIAL_8N1, 16, 17);
+        Serial0 = new HardwareSerial(0);
+        Serial0->begin(115200, SERIAL_8N1, 3, 1);
         isInitialized = true;
     }
     else if (ruolo == "slave" || ruolo == "Slave")
@@ -83,6 +90,8 @@ void ALProtocolThreaded::inizializzazione(String ruolo, String espName, int IDpr
         deviceRole = "extender";
         SerialEV3 = new HardwareSerial(2);
         SerialEV3->begin(115200, SERIAL_8N1, 16, 17);
+        Serial0 = new HardwareSerial(0);
+        Serial0->begin(115200, SERIAL_8N1, 3, 1);
         isInitialized = true;
     }
     else
@@ -306,12 +315,16 @@ void ALProtocolThreaded::invioSicuro(int tipo, int ID, String istruzione)
     {
         if (tipo == 3)
         {
-            if (ID == 1)
+            if (ID == BT.ID)
             {
                 invioSicuroEsp(ID, istruzione);
             }
+            if (ID == UART0.ID)
+            {
+                invioESPUART0(istruzione);
+            }
         }
-        else
+        else if (tipo == 1 || tipo == 4)
         {
             unsigned long inizio = millis();
             invioEV3(tipo, ID, istruzione);
@@ -383,7 +396,7 @@ void ALProtocolThreaded::invioESPUART0(String istruzione)
             Json[len++] = '!';
         }
 
-        Serial.write((const uint8_t *)Json, len);
+        Serial0->write((const uint8_t *)Json, len);
     }
 }
 
@@ -436,9 +449,9 @@ String ALProtocolThreaded::ricezioneESPBT(int &tipo, int &ID, bool &checkInvio)
 }
 String ALProtocolThreaded::ricezioneESPUART0(int &tipo, int &ID, bool &checkInvio)
 {
-    if (isInitialized == true && Serial.available())
+    if (isInitialized == true && Serial0->available())
     {
-        String messaggioJson = Serial.readStringUntil('!');
+        String messaggioJson = Serial0->readStringUntil('!');
         StaticJsonDocument<255> msg_json;
         DeserializationError error = deserializeJson(msg_json, messaggioJson);
 

@@ -37,6 +37,7 @@ private:
     #endif
     
     HardwareSerial* SerialEV3;  ///< Puntatore alla seriale per comunicazione EV3
+    HardwareSerial* Serial0;   ///< Puntatore alla seriale UART0
     String deviceRole;          ///< Ruolo del dispositivo: "master", "slave", "extender"
     String connectedESP;        ///< Nome dell'ESP32 connesso via Bluetooth
     int rxPin, txPin;          ///< Pin RX e TX per comunicazione seriale

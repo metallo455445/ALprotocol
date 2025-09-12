@@ -30,5 +30,14 @@ void setup() {
 }
 
 void loop() {
+alProtocol.handleMessages();
+  // Altre operazioni del loop principale
+  delay(100);
 
+  static unsigned long lastStatus = 0;
+  if (millis() - lastStatus > 10000) {
+    Serial.println("Extender running, waiting for commands...");
+    Serial.println("Free heap: " + String(ESP.getFreeHeap()));
+    lastStatus = millis();
+  }
 }
